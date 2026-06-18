@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -48,6 +49,26 @@ type redditPost struct {
 	Spoiler   bool   `json:"spoiler"`
 	IsVideo   bool   `json:"is_video"`
 	IsGallery bool   `json:"is_gallery"`
+	Media     struct {
+		RedditVideo struct {
+			FallbackURL string `json:"fallback_url"`
+		} `json:"reddit_video"`
+	} `json:"media"`
+	GalleryData struct {
+		Items []struct {
+			MediaID string `json:"media_id"`
+		} `json:"items"`
+	} `json:"gallery_data"`
+	MediaMetadata map[string]redditMediaMetaItem `json:"media_metadata"`
+}
+
+// redditMediaMetaItem represents one entry in media_metadata.
+// The URL field s.u is HTML-entity-encoded by the Reddit API.
+type redditMediaMetaItem struct {
+	E string `json:"e"` // "Image", "AnimatedImage"
+	S struct {
+		U string `json:"u"` // HTML-entity-escaped URL
+	} `json:"s"`
 }
 
 func (b redditBase) fetchTop(ctx context.Context, endpoint string, bearer string) ([]meme.Meme, error) {
@@ -139,11 +160,41 @@ func (p redditPost) toMeme(allowNSFW bool) (meme.Meme, string) {
 		return meme.Meme{}, "stickied"
 	case p.Spoiler:
 		return meme.Meme{}, "spoiler"
-	case p.IsVideo:
-		return meme.Meme{}, "video"
-	case p.IsGallery:
-		return meme.Meme{}, "gallery"
-	case p.URL == "":
+	}
+
+	if p.IsVideo {
+		fallback := p.Media.RedditVideo.FallbackURL
+		if fallback == "" {
+			return meme.Meme{}, "missing_video_url"
+		}
+		return meme.Meme{
+			ID:        p.ID,
+			Title:     strings.TrimSpace(p.Title),
+			Subreddit: p.Subreddit,
+			Permalink: redditPermalink(p.Permalink),
+			MediaURL:  fallback,
+			Kind:      meme.MediaKindVideo,
+			Score:     p.Score,
+		}, ""
+	}
+
+	if p.IsGallery {
+		urls := galleryURLs(p)
+		if len(urls) == 0 {
+			return meme.Meme{}, "empty_gallery"
+		}
+		return meme.Meme{
+			ID:        p.ID,
+			Title:     strings.TrimSpace(p.Title),
+			Subreddit: p.Subreddit,
+			Permalink: redditPermalink(p.Permalink),
+			MediaURLs: urls,
+			Kind:      meme.MediaKindAlbum,
+			Score:     p.Score,
+		}, ""
+	}
+
+	if p.URL == "" {
 		return meme.Meme{}, "missing_media_url"
 	}
 
@@ -160,6 +211,27 @@ func (p redditPost) toMeme(allowNSFW bool) (meme.Meme, string) {
 		Kind:      kind,
 		Score:     p.Score,
 	}, ""
+}
+
+// galleryURLs extracts ordered image URLs from a Reddit gallery post.
+// The Reddit API HTML-entity-encodes URLs inside media_metadata, so we unescape them.
+func galleryURLs(p redditPost) []string {
+	urls := make([]string, 0, len(p.GalleryData.Items))
+	for _, item := range p.GalleryData.Items {
+		meta, ok := p.MediaMetadata[item.MediaID]
+		if !ok {
+			continue
+		}
+		rawURL := html.UnescapeString(meta.S.U)
+		if rawURL == "" {
+			continue
+		}
+		urls = append(urls, rawURL)
+		if len(urls) == meme.AlbumMaxItems {
+			break
+		}
+	}
+	return urls
 }
 
 func mediaKind(rawURL, postHint string) (meme.MediaKind, string, bool) {

@@ -36,64 +36,138 @@ func NewTelegram(client *http.Client, token, channelID string, retryMax int) *Te
 	}
 }
 
-func (t *Telegram) Publish(ctx context.Context, m meme.Meme, media io.Reader, kind meme.MediaKind) error {
-	var endpoint, field, filename string
-	switch kind {
+func (t *Telegram) Publish(ctx context.Context, m meme.Meme, items []MediaItem) error {
+	if len(items) == 0 {
+		return errors.New("publish called with no media items")
+	}
+	if len(items) > 1 {
+		return t.sendMediaGroup(ctx, m, items)
+	}
+	item := items[0]
+	switch item.Kind {
 	case meme.MediaKindPhoto:
-		endpoint, field, filename = "sendPhoto", "photo", "meme.jpg"
+		return t.sendSingleMedia(ctx, m, "sendPhoto", "photo", "meme.jpg", item.Data)
 	case meme.MediaKindAnimation:
-		endpoint, field, filename = "sendAnimation", "animation", "meme.mp4"
+		return t.sendSingleMedia(ctx, m, "sendAnimation", "animation", "meme.mp4", item.Data)
+	case meme.MediaKindVideo:
+		return t.sendSingleMedia(ctx, m, "sendVideo", "video", "meme.mp4", item.Data)
 	default:
-		return fmt.Errorf("unsupported media kind %q", kind)
+		return fmt.Errorf("unsupported media kind %q", item.Kind)
 	}
+}
 
+func (t *Telegram) sendSingleMedia(ctx context.Context, m meme.Meme, endpoint, field, filename string, data []byte) error {
 	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	if err := writer.WriteField("chat_id", t.channelID); err != nil {
+	w := multipart.NewWriter(&body)
+	if err := w.WriteField("chat_id", t.channelID); err != nil {
 		return err
 	}
-	if err := writer.WriteField("caption", caption(m)); err != nil {
+	if err := w.WriteField("caption", caption(m)); err != nil {
 		return err
 	}
-	if err := writer.WriteField("parse_mode", "HTML"); err != nil {
+	if err := w.WriteField("parse_mode", "HTML"); err != nil {
 		return err
 	}
-	part, err := writer.CreateFormFile(field, filename)
+	part, err := w.CreateFormFile(field, filename)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(part, media); err != nil {
+	if _, err := part.Write(data); err != nil {
 		return err
 	}
-	if err := writer.Close(); err != nil {
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return t.postMultipart(ctx, endpoint, body.Bytes(), w.FormDataContentType())
+}
+
+func (t *Telegram) sendMediaGroup(ctx context.Context, m meme.Meme, items []MediaItem) error {
+	type inputMedia struct {
+		Type      string `json:"type"`
+		Media     string `json:"media"`
+		Caption   string `json:"caption,omitempty"`
+		ParseMode string `json:"parse_mode,omitempty"`
+	}
+
+	mediaArr := make([]inputMedia, len(items))
+	for i, item := range items {
+		mediaType := "photo"
+		if item.Kind == meme.MediaKindVideo {
+			mediaType = "video"
+		}
+		im := inputMedia{
+			Type:  mediaType,
+			Media: fmt.Sprintf("attach://file%d", i),
+		}
+		if i == 0 {
+			im.Caption = caption(m)
+			im.ParseMode = "HTML"
+		}
+		mediaArr[i] = im
+	}
+
+	mediaJSON, err := json.Marshal(mediaArr)
+	if err != nil {
 		return err
 	}
 
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	if err := w.WriteField("chat_id", t.channelID); err != nil {
+		return err
+	}
+	if err := w.WriteField("media", string(mediaJSON)); err != nil {
+		return err
+	}
+	for i, item := range items {
+		ext := "jpg"
+		if item.Kind == meme.MediaKindVideo {
+			ext = "mp4"
+		}
+		part, err := w.CreateFormFile(fmt.Sprintf("file%d", i), fmt.Sprintf("media%d.%s", i, ext))
+		if err != nil {
+			return err
+		}
+		if _, err := part.Write(item.Data); err != nil {
+			return err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return t.postMultipart(ctx, "sendMediaGroup", body.Bytes(), w.FormDataContentType())
+}
+
+func (t *Telegram) postMultipart(ctx context.Context, endpoint string, snapshot []byte, contentType string) error {
 	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/%s", t.token, endpoint)
 	resp, err := httpx.Do(ctx, t.client, t.retryMax, func(ctx context.Context) (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(body.Bytes()))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(snapshot))
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Content-Type", writer.FormDataContentType())
+		req.Header.Set("Content-Type", contentType)
 		return req, nil
 	})
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var tgErr telegramError
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&tgErr)
-		if tgErr.Parameters.RetryAfter > 0 {
-			return fmt.Errorf("telegram rate limited; retry_after=%s", (time.Duration(tgErr.Parameters.RetryAfter) * time.Second).String())
-		}
-		if tgErr.Description != "" {
-			return fmt.Errorf("telegram returned %d: %s", resp.StatusCode, tgErr.Description)
-		}
-		return fmt.Errorf("telegram returned %d", resp.StatusCode)
+	return checkTelegramResponse(resp)
+}
+
+func checkTelegramResponse(resp *http.Response) error {
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
 	}
-	return nil
+	var tgErr telegramError
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&tgErr)
+	if tgErr.Parameters.RetryAfter > 0 {
+		return fmt.Errorf("telegram rate limited; retry_after=%s", (time.Duration(tgErr.Parameters.RetryAfter) * time.Second).String())
+	}
+	if tgErr.Description != "" {
+		return fmt.Errorf("telegram returned %d: %s", resp.StatusCode, tgErr.Description)
+	}
+	return fmt.Errorf("telegram returned %d", resp.StatusCode)
 }
 
 type telegramError struct {

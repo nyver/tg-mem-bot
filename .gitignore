@@ -4,6 +4,7 @@
 .history
 .idea/
 data/
+dist/
 configs/config.yaml
 memebot.exe
 *.db

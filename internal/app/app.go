@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -92,15 +91,35 @@ func (a *App) runOnceLocked(ctx context.Context) (bool, error) {
 }
 
 func (a *App) tryPublish(ctx context.Context, candidate meme.Meme, maxBytes int64) error {
-	media, err := publisher.DownloadMedia(ctx, a.client, candidate.MediaURL, maxBytes, a.cfg.RetryMax, a.cfg.RedditUserAgent)
+	items, err := a.downloadMedia(ctx, candidate, maxBytes)
 	if err != nil {
-		return fmt.Errorf("download media: %w", err)
+		return err
 	}
-	if err := a.publisher.Publish(ctx, candidate, bytes.NewReader(media), candidate.Kind); err != nil {
+	if err := a.publisher.Publish(ctx, candidate, items); err != nil {
 		return fmt.Errorf("publish to telegram: %w", err)
 	}
 	if err := a.store.MarkPosted(ctx, candidate.ID); err != nil {
 		return fmt.Errorf("mark posted: %w", err)
 	}
 	return nil
+}
+
+func (a *App) downloadMedia(ctx context.Context, candidate meme.Meme, maxBytes int64) ([]publisher.MediaItem, error) {
+	if candidate.Kind != meme.MediaKindAlbum {
+		data, err := publisher.DownloadMedia(ctx, a.client, candidate.MediaURL, maxBytes, a.cfg.RetryMax, a.cfg.RedditUserAgent)
+		if err != nil {
+			return nil, fmt.Errorf("download media: %w", err)
+		}
+		return []publisher.MediaItem{{Kind: candidate.Kind, Data: data}}, nil
+	}
+
+	items := make([]publisher.MediaItem, 0, len(candidate.MediaURLs))
+	for i, u := range candidate.MediaURLs {
+		data, err := publisher.DownloadMedia(ctx, a.client, u, maxBytes, a.cfg.RetryMax, a.cfg.RedditUserAgent)
+		if err != nil {
+			return nil, fmt.Errorf("download album item %d: %w", i, err)
+		}
+		items = append(items, publisher.MediaItem{Kind: meme.MediaKindPhoto, Data: data})
+	}
+	return items, nil
 }
