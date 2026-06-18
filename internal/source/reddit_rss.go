@@ -120,7 +120,7 @@ func redditIDFromLink(link string) string {
 func rssMediaURL(description string) (string, meme.MediaKind, bool) {
 	unescaped := stdhtml.UnescapeString(description)
 	for _, candidate := range rssURLRe.FindAllString(unescaped, -1) {
-		candidate = strings.TrimRight(candidate, ".,)")
+		candidate = strings.TrimRight(candidate, ".,);")
 		kind, mediaURL, ok := mediaKind(candidate, "")
 		if ok {
 			return mediaURL, kind, true

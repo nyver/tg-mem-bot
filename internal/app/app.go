@@ -15,6 +15,8 @@ import (
 	"memtgbot/internal/store"
 )
 
+const albumDownloadConcurrency = 4
+
 var ErrPublicationRunning = errors.New("publication is already running")
 
 type App struct {
@@ -113,13 +115,34 @@ func (a *App) downloadMedia(ctx context.Context, candidate meme.Meme, maxBytes i
 		return []publisher.MediaItem{{Kind: candidate.Kind, Data: data}}, nil
 	}
 
-	items := make([]publisher.MediaItem, 0, len(candidate.MediaURLs))
-	for i, u := range candidate.MediaURLs {
-		data, err := publisher.DownloadMedia(ctx, a.client, u, maxBytes, a.cfg.RetryMax, a.cfg.RedditUserAgent)
+	// Download album images in parallel with a bounded semaphore to avoid
+	// sequential latency (up to 10 images × full retry backoff each).
+	urls := candidate.MediaURLs
+	items := make([]publisher.MediaItem, len(urls))
+	errs := make([]error, len(urls))
+
+	sem := make(chan struct{}, albumDownloadConcurrency)
+	var wg sync.WaitGroup
+	for i, u := range urls {
+		wg.Add(1)
+		go func(i int, u string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			data, err := publisher.DownloadMedia(ctx, a.client, u, maxBytes, a.cfg.RetryMax, a.cfg.RedditUserAgent)
+			if err != nil {
+				errs[i] = fmt.Errorf("download album item %d: %w", i, err)
+				return
+			}
+			items[i] = publisher.MediaItem{Kind: meme.MediaKindPhoto, Data: data}
+		}(i, u)
+	}
+	wg.Wait()
+
+	for _, err := range errs {
 		if err != nil {
-			return nil, fmt.Errorf("download album item %d: %w", i, err)
+			return nil, err
 		}
-		items = append(items, publisher.MediaItem{Kind: meme.MediaKindPhoto, Data: data})
 	}
 	return items, nil
 }

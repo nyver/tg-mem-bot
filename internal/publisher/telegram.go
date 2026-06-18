@@ -381,9 +381,14 @@ func caption(m meme.Meme) string {
 	if title == "" {
 		title = "Meme"
 	}
-	return fmt.Sprintf("<b>%s</b>\nr/%s\n<a href=\"%s\">Original on Reddit</a>",
+	sourceLabel, linkLabel := "r/"+m.Subreddit, "Original on Reddit"
+	if m.Subreddit == "9GAG" {
+		sourceLabel, linkLabel = "9GAG", "Original on 9GAG"
+	}
+	return fmt.Sprintf("<b>%s</b>\n%s\n<a href=\"%s\">%s</a>",
 		html.EscapeString(title),
-		html.EscapeString(m.Subreddit),
+		html.EscapeString(sourceLabel),
 		html.EscapeString(m.Permalink),
+		html.EscapeString(linkLabel),
 	)
 }

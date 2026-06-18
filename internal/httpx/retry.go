@@ -61,7 +61,9 @@ func retryDelay(resp *http.Response, fallback time.Duration) time.Duration {
 	}
 	if value := resp.Header.Get("X-Ratelimit-Reset"); value != "" {
 		if seconds, err := strconv.ParseFloat(value, 64); err == nil {
-			return time.Duration(seconds * float64(time.Second))
+			if d := time.Until(time.Unix(int64(seconds), 0)); d > 0 {
+				return d
+			}
 		}
 	}
 	return fallback

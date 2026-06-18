@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -87,7 +88,8 @@ func serve(ctx context.Context, cfg config.Config, loc *time.Location, applicati
 		cron.WithChain(cron.SkipIfStillRunning(cron.DefaultLogger)),
 	)
 	if _, err := c.AddFunc(cfg.PostCron, func() {
-		cycleCtx, cancel := context.WithTimeout(context.Background(), cfg.HTTPTimeout*time.Duration(cfg.RetryMax+3))
+		// Derive from the signal context so the job is cancelled on shutdown.
+		cycleCtx, cancel := context.WithTimeout(ctx, cfg.HTTPTimeout*time.Duration(cfg.RetryMax+3))
 		defer cancel()
 		if err := runHousekeeping(cycleCtx, cfg, st, log); err != nil {
 			log.Error("housekeeping failed", "error", err)
@@ -112,37 +114,49 @@ func serve(ctx context.Context, cfg config.Config, loc *time.Location, applicati
 		log.Info("startup publication skipped; already posted today")
 	} else {
 		log.Info("startup publication attempt")
-		startupCtx, cancel := context.WithTimeout(ctx, publicationTimeout(cfg))
-		if _, err := application.RunOnce(startupCtx); err != nil {
-			log.Error("startup publication failed", "error", err)
-		}
-		cancel()
+		// Scoped closure ensures cancel() is deferred and panic-safe.
+		func() {
+			startupCtx, cancel := context.WithTimeout(ctx, publicationTimeout(cfg))
+			defer cancel()
+			if _, err := application.RunOnce(startupCtx); err != nil {
+				log.Error("startup publication failed", "error", err)
+			}
+		}()
 	}
 
 	c.Start()
-	go tg.ListenCommands(ctx, log, func(ctx context.Context) (bool, error) {
-		log.Info("manual publication requested")
-		commandCtx, cancel := context.WithTimeout(ctx, newCommandTimeout(cfg))
-		defer cancel()
 
-		if err := runHousekeeping(commandCtx, cfg, st, log); err != nil {
-			log.Error("manual publication housekeeping failed", "error", err)
-			return false, err
-		}
-		published, err := application.TryRunOnce(commandCtx)
-		if err != nil {
-			log.Error("manual publication failed", "error", err)
-			return false, err
-		}
-		log.Info("manual publication finished", "published", published)
-		return published, nil
-	})
+	// Track the command listener goroutine so shutdown can wait for it.
+	var cmdWg sync.WaitGroup
+	cmdWg.Add(1)
+	go func() {
+		defer cmdWg.Done()
+		tg.ListenCommands(ctx, log, func(ctx context.Context) (bool, error) {
+			log.Info("manual publication requested")
+			commandCtx, cancel := context.WithTimeout(ctx, newCommandTimeout(cfg))
+			defer cancel()
+
+			if err := runHousekeeping(commandCtx, cfg, st, log); err != nil {
+				log.Error("manual publication housekeeping failed", "error", err)
+				return false, err
+			}
+			published, err := application.TryRunOnce(commandCtx)
+			if err != nil {
+				log.Error("manual publication failed", "error", err)
+				return false, err
+			}
+			log.Info("manual publication finished", "published", published)
+			return published, nil
+		})
+	}()
+
 	log.Info("scheduler started", "cron", cfg.PostCron, "timezone", cfg.Timezone, "reddit_mode", cfg.RedditMode)
 	log.Info("telegram command listener started")
 	<-ctx.Done()
 	log.Info("shutdown signal received")
 	shutdownCtx := c.Stop()
 	<-shutdownCtx.Done()
+	cmdWg.Wait()
 	return nil
 }
 

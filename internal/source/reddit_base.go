@@ -180,18 +180,31 @@ func (p redditPost) toMeme(allowNSFW bool) (meme.Meme, string) {
 
 	if p.IsGallery {
 		urls := galleryURLs(p)
-		if len(urls) == 0 {
+		switch len(urls) {
+		case 0:
 			return meme.Meme{}, "empty_gallery"
+		case 1:
+			// Single surviving image — publish as a plain photo to keep Kind consistent.
+			return meme.Meme{
+				ID:        p.ID,
+				Title:     strings.TrimSpace(p.Title),
+				Subreddit: p.Subreddit,
+				Permalink: redditPermalink(p.Permalink),
+				MediaURL:  urls[0],
+				Kind:      meme.MediaKindPhoto,
+				Score:     p.Score,
+			}, ""
+		default:
+			return meme.Meme{
+				ID:        p.ID,
+				Title:     strings.TrimSpace(p.Title),
+				Subreddit: p.Subreddit,
+				Permalink: redditPermalink(p.Permalink),
+				MediaURLs: urls,
+				Kind:      meme.MediaKindAlbum,
+				Score:     p.Score,
+			}, ""
 		}
-		return meme.Meme{
-			ID:        p.ID,
-			Title:     strings.TrimSpace(p.Title),
-			Subreddit: p.Subreddit,
-			Permalink: redditPermalink(p.Permalink),
-			MediaURLs: urls,
-			Kind:      meme.MediaKindAlbum,
-			Score:     p.Score,
-		}, ""
 	}
 
 	if p.URL == "" {
