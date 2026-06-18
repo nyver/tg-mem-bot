@@ -1,0 +1,13 @@
+.gocache/
+.gomodcache/
+.gopath/
+.history
+.idea/
+data/
+configs/config.yaml
+memebot.exe
+*.db
+SPEC.md
+*.exe
+*.log
+*.tmp

@@ -1,0 +1,14 @@
+services:
+  memebot:
+    build: .
+    image: memebot:latest
+    container_name: memebot
+    environment:
+      - CONFIG_PATH=/configs/config.yaml
+    volumes:
+      - ./configs/config.yaml:/configs/config.yaml:ro
+      - memebot-data:/data
+    restart: unless-stopped
+
+volumes:
+  memebot-data:

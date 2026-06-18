@@ -1,0 +1,99 @@
+# Telegram delivery settings.
+telegram:
+  # Bot token from BotFather.
+  # Required for every mode.
+  bot_token: ""
+
+  # Target channel for published memes.
+  # Use a public @channel_username or numeric channel ID like -1001234567890.
+  # The bot must be an admin of this channel.
+  channel_id: ""
+
+# Main content provider.
+provider:
+  # Available values:
+  #   reddit - use Reddit top posts from configured subreddits.
+  #   9gag   - use 9GAG public feed.
+  source: reddit
+
+# Reddit provider settings.
+# Used only when provider.source: reddit.
+reddit:
+  # Access mode.
+  # public - anonymous JSON/RSS endpoints. Easy to start, but often blocked by Reddit.
+  # oauth  - script-app OAuth. Recommended for stable use.
+  mode: public
+
+  # Required only for provider.source: reddit.
+  # Use a descriptive value, for example:
+  # telegram-meme-bot/1.0 by u/your_reddit_username
+  user_agent: telegram-meme-bot/1.0 by u/your_reddit_username
+
+  # Required only when reddit.mode: oauth.
+  client_id: ""
+  client_secret: ""
+  username: ""
+  password: ""
+
+  # Reddit subreddits to scan.
+  # Independent from 9GAG settings and ignored when provider.source: 9gag.
+  # Values may be written as "memes" or "r/memes".
+  subreddits:
+    - memes
+    - dankmemes
+    - meirl
+
+  # Reddit top period.
+  # Common values: hour, day, week, month, year, all.
+  top_period: day
+
+  # Allow NSFW Reddit posts.
+  # Ignored by 9GAG.
+  allow_nsfw: false
+
+# 9GAG provider settings.
+# Used only when provider.source: 9gag.
+ninegag:
+  # 9GAG feed type.
+  # Available values: hot, trending, fresh.
+  type: hot
+
+# Common posting settings.
+# Used by every provider.
+posting:
+  # Number of candidate posts to request from the active provider.
+  limit: 25
+
+  # Cron schedule for automatic publication, in the configured timezone.
+  # Example: "0 9 * * *" means every day at 09:00.
+  cron: "0 9 * * *"
+
+  # Timezone for posting.cron and "posted today" checks.
+  timezone: UTC
+
+  # Maximum media size to upload to Telegram, in megabytes.
+  max_media_mb: 10
+
+  # Try to publish immediately on bot startup.
+  # Usually false so /start, /help, and /new become available immediately.
+  publish_on_startup: false
+
+# Local persistent storage settings.
+storage:
+  # SQLite database path.
+  # Docker default: /data/bot.db
+  # Local Windows example: ./bot.db
+  db_path: /data/bot.db
+
+  # Delete posted IDs older than this number of days.
+  # Set 0 to disable cleanup.
+  housekeeping_retention_days: 7
+
+# HTTP client settings used for Reddit, 9GAG, media download, and Telegram calls.
+http:
+  # Timeout for a single HTTP request.
+  timeout: 30s
+
+  # Max retry count for transient HTTP failures and rate limits.
+  retry_max: 4
+
